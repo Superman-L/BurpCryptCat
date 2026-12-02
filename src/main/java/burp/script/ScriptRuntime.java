@@ -148,6 +148,8 @@ public final class ScriptRuntime {
                 //   "新的 Body 字符串"    → 用新 Body
                 //   null / 不 return      → 不改动
                 //   { body: "..." }       → 也可以
+                //   { url: "..." }        → 改 URL（只取 path?query 应用；请求方向有效）
+                //   ctx.url = "..."       → 同上（最顺手：给 query 补 sign）
                 //
                 // 现成的工具（crypto.*，全部内置，不用引第三方库）：
                 //   编码：b64Encode / b64Decode / b64EncodeRaw / b64DecodeRaw
@@ -183,6 +185,9 @@ public final class ScriptRuntime {
 
                 // ② Burp → 服务端：把明文（可能是你改过的）加密回去
                 function burpToServer(ctx) {
+                    // 需要给 URL 补签名时（例如 query 里加 sign），直接改 ctx.url 即可，
+                    // 插件会在真正发出前应用；Body 该加密还是加密：
+                    //   ctx.url = ctx.url + "&sign=" + crypto.md5(ctx.body);
                     return crypto.aesCbcEncrypt(KEY, IV, ctx.body);
                 }
 

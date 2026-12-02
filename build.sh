@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.7.3"
+VERSION="1.7.5"
 OUT_JAR="build/BurpCryptCat-${VERSION}.jar"
 
 find_jdk() {
@@ -48,7 +48,9 @@ find_burp() {
   if [ -n "${BURP_JAR:-}" ] && [ -f "$BURP_JAR" ]; then echo "$BURP_JAR"; return; fi
   for f in "/Applications/Burp Suite Professional.app/Contents/Resources/app/burpsuite_pro.jar" \
            "/Applications/Burp Suite Community Edition.app/Contents/Resources/app/burpsuite.jar" \
-           "$HOME/Applications/Burp Suite Professional.app/Contents/Resources/app/burpsuite_pro.jar"; do
+           "/Applications/Burp Suite.app/Contents/Resources/app/burpsuite.jar" \
+           "$HOME/Applications/Burp Suite Professional.app/Contents/Resources/app/burpsuite_pro.jar" \
+           "$HOME/Applications/Burp Suite.app/Contents/Resources/app/burpsuite.jar"; do
     [ -f "$f" ] && { echo "$f"; return; }
   done
   return 1

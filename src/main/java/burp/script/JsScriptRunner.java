@@ -153,7 +153,7 @@ public final class JsScriptRunner {
             Function fn = (Function) scope.get(call.stage.hook(), scope);
             Scriptable ctxObj = buildCtx(cx, scope, call);
             Object result = fn.call(cx, scope, scope, new Object[]{ctxObj});
-            return toOutcome(cx, result, call);
+            return toOutcome(cx, result, call, ctxObj);
         } catch (Throwable e) {
             return ScriptOutcome.failed("脚本 " + call.stage.hook() + "() 抛异常：" + e);
         } finally {
@@ -195,31 +195,88 @@ public final class JsScriptRunner {
         return ctx;
     }
 
-    private static ScriptOutcome toOutcome(Context cx, Object result, ScriptCall call) {
-        if (result == null || result == Undefined.instance || result instanceof Undefined) {
-            return ScriptOutcome.unchanged("脚本返回空，保持原样");
-        }
-        if (result instanceof CharSequence) {
-            return changed(cx, Context.toString(result), call);
-        }
-        if (result instanceof NativeJavaObject njo) {
-            Object unwrapped = njo.unwrap();
-            if (unwrapped == null) {
-                return ScriptOutcome.unchanged("脚本返回空，保持原样");
+    /**
+     * 把脚本结果转成 outcome：既认返回值（字符串 / {body, url}），也认脚本里对
+     * {@code ctx.body} / {@code ctx.url} 的直接赋值（改 URL 签名常用）。
+     */
+    private static ScriptOutcome toOutcome(Context cx, Object result, ScriptCall call, Scriptable ctxObj) {
+        String bodyText = null;
+        boolean bodySet = false;
+        String url = null;
+        boolean urlSet = false;
+
+        if (result != null && !(result instanceof Undefined)) {
+            if (result instanceof NativeJavaObject njo) {
+                result = njo.unwrap();
             }
-            if (unwrapped instanceof CharSequence) {
-                return changed(cx, unwrapped.toString(), call);
+            if (result instanceof CharSequence) {
+                bodyText = Context.toString(result);
+                bodySet = true;
+            } else if (result instanceof Scriptable obj) {
+                Object b = ScriptableObject.getProperty(obj, "body");
+                if (b instanceof CharSequence) {
+                    bodyText = Context.toString(b);
+                    bodySet = true;
+                }
+                Object u = ScriptableObject.getProperty(obj, "url");
+                if (u instanceof CharSequence) {
+                    url = Context.toString(u);
+                    urlSet = true;
+                }
+            } else {
+                return ScriptOutcome.unchanged("脚本返回值类型不支持（"
+                        + result.getClass().getSimpleName() + "），保持原样");
             }
-            result = unwrapped;
         }
-        if (result instanceof Scriptable obj) {
-            Object body = ScriptableObject.getProperty(obj, "body");
-            if (body instanceof CharSequence) {
-                return changed(cx, Context.toString(body), call);
+
+        // ctx.url = ... / ctx.body = ... 也算改动（改 URL 签名时最顺手）
+        String ctxUrl = stringProp(ctxObj, "url");
+        String ctxBody = stringProp(ctxObj, "body");
+        if (!urlSet && ctxUrl != null && !ctxUrl.equals(call.url)) {
+            url = ctxUrl;
+            urlSet = true;
+        }
+        if (!bodySet && ctxBody != null && !ctxBody.equals(call.bodyText())) {
+            bodyText = ctxBody;
+            bodySet = true;
+        }
+
+        byte[] out = null;
+        if (bodySet) {
+            if (bodyText == null) {
+                bodySet = false;
+            } else if (bodyText.length() > 16 * 1024 * 1024) {
+                return ScriptOutcome.failed("脚本返回内容过大（>16MB），已忽略");
+            } else {
+                out = bodyText.getBytes(call.charset);
+                if (java.util.Arrays.equals(out, call.body)) {
+                    bodySet = false;                       // Body 没变
+                    out = null;
+                }
             }
-            return ScriptOutcome.unchanged("脚本返回对象但没有 body 字段，保持原样");
         }
-        return ScriptOutcome.unchanged("脚本返回值类型不支持（" + result.getClass().getSimpleName() + "），保持原样");
+        if (urlSet) {
+            if (url == null || url.isBlank() || url.trim().equals(call.url)) {
+                urlSet = false;
+                url = null;
+            } else {
+                url = url.trim();
+            }
+        }
+        if (!bodySet && !urlSet) {
+            return ScriptOutcome.unchanged("脚本没有改动 Body / URL");
+        }
+        return ScriptOutcome.changed(bodySet ? out : null, urlSet ? url : null,
+                call.stage.hook() + "() 已处理");
+    }
+
+    private static String stringProp(Scriptable obj, String name) {
+        try {
+            Object v = ScriptableObject.getProperty(obj, name);
+            return v instanceof CharSequence ? Context.toString(v) : null;
+        } catch (Exception ignore) {
+            return null;
+        }
     }
 
     private static ScriptOutcome changed(Context cx, String text, ScriptCall call) {

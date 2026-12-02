@@ -94,6 +94,10 @@ public final class HelpPanel extends JPanel {
               ctx 上有 body / raw_body / charset / url / method / is_request /
               headers / header("x-iv") / stage / stage_code / log(msg)。
               返回字符串=新 Body，None=不改动。Python 进程是常驻的，改脚本保存即生效。
+              脚本也能改 URL：ctx.url = "..."（或 return {"url": "..."}），插件会在请求发出前
+              把新的 path?query 应用到报文上（例如给 query 补 sign / udid / reqId）。
+              没有 Body 的 GET / 空体请求同样会调用 burp_to_server（签名基本都只改 URL），
+              并记一条「已改 URL」到明文查看器，方便核对补上去的 sign。
 
               ctx 上有什么：
                 ctx.body / charset / url / method / isRequest / stage / stageCode

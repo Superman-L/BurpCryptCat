@@ -53,6 +53,9 @@ public final class BurpCryptoTests {
         scriptUtilsBuiltins();
         pythonCryptoHelpers();
         jsCryptoHelpers();
+        scriptUrlRewrite();
+        signOnlyScript();
+        urlsHelper();
         rulesFileAndGlobalSettings();
         handoffByMessageId();
         handoffOriginalBody();
@@ -879,6 +882,179 @@ public final class BurpCryptoTests {
         } catch (Exception e) {
             fail("JS 内置工具", e);
         }
+    }
+
+    /** 脚本改 URL（ctx.url = ... / return {"url": ...}）：请求方向生效、响应方向忽略 */
+    private static void scriptUrlRewrite() {
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("burpcryptcat-url");
+            // JS：直接改 ctx.url，不 return
+            java.io.File js = tmp.resolve("sign.js").toFile();
+            java.nio.file.Files.writeString(js.toPath(), """
+                    function burpToServer(ctx) {
+                        ctx.url = ctx.url + "&sign=" + crypto.md5(ctx.body);
+                        return null;
+                    }
+                    function serverToBurp(ctx) {
+                        return { url: "https://a.com/should-be-ignored" };
+                    }
+                    """);
+            Profile p = new Profile("jsu", "JS 改 URL");
+            p.engine = Profile.Engine.SCRIPT_JS;
+            p.scriptPath = js.getAbsolutePath();
+            p.charset = "UTF-8";
+            eq("脚本改 URL（JS）：自检通过", null, p.validate());
+            var r = MessageTransform.apply(p, burp.script.ScriptStage.BURP_TO_SERVER,
+                    "https://a.com/api?x=1", "POST", java.util.List.of(), "abc".getBytes(StandardCharsets.UTF_8));
+            eq("脚本改 URL（JS）：URL 带上了 sign",
+                    "https://a.com/api?x=1&sign=900150983cd24fb0d6963f7d28e17f72", r.url);
+            eq("脚本改 URL（JS）：Body 未变", false, r.changed());
+            var resp = MessageTransform.apply(p, burp.script.ScriptStage.SERVER_TO_BURP,
+                    "https://a.com/api?x=1", "POST", java.util.List.of(), "abc".getBytes(StandardCharsets.UTF_8));
+            eq("脚本改 URL：响应阶段忽略 URL", null, resp.url);
+
+            // JS：return {url, body}
+            java.io.File js2 = tmp.resolve("sign2.js").toFile();
+            java.nio.file.Files.writeString(js2.toPath(), """
+                    function burpToServer(ctx) {
+                        return { url: ctx.url + "&s=1", body: ctx.body + "!" };
+                    }
+                    """);
+            Profile p2 = new Profile("jsu2", "JS 返回 url+body");
+            p2.engine = Profile.Engine.SCRIPT_JS;
+            p2.scriptPath = js2.getAbsolutePath();
+            var r2 = MessageTransform.apply(p2, burp.script.ScriptStage.BURP_TO_SERVER,
+                    "https://a.com/x", "POST", java.util.List.of(), "abc".getBytes(StandardCharsets.UTF_8));
+            eq("脚本改 URL（JS 返回对象）：URL 生效", "https://a.com/x&s=1", r2.url);
+            eq("脚本改 URL（JS 返回对象）：Body 生效", "abc!",
+                    new String(r2.body, StandardCharsets.UTF_8));
+
+            // Python：ctx.url 修改 + 返回 None
+            String py = burp.script.PythonSupport.resolveInterpreter("");
+            if (py == null) {
+                ok("脚本改 URL（Python）：环境没有 python3/python，跳过");
+                return;
+            }
+            java.io.File pyf = tmp.resolve("sign.py").toFile();
+            java.nio.file.Files.writeString(pyf.toPath(), """
+                    def burp_to_server(ctx):
+                        ctx.url = ctx.url + "&sign=abc"
+                        return None
+                    """);
+            Profile p3 = new Profile("pyu", "Python 改 URL");
+            p3.engine = Profile.Engine.SCRIPT_PY;
+            p3.scriptPath = pyf.getAbsolutePath();
+            p3.charset = "UTF-8";
+            eq("脚本改 URL（Python）：自检通过", null, p3.validate());
+            var r3 = MessageTransform.apply(p3, burp.script.ScriptStage.BURP_TO_SERVER,
+                    "https://a.com/api?x=1", "POST", java.util.List.of(), "abc".getBytes(StandardCharsets.UTF_8));
+            eq("脚本改 URL（Python）：ctx.url 生效", "https://a.com/api?x=1&sign=abc", r3.url);
+            eq("脚本改 URL（Python）：Body 未变", false, r3.changed());
+        } catch (Exception e) {
+            fail("脚本改 URL", e);
+        } finally {
+            burp.script.PythonRunner.shutdown();
+        }
+    }
+
+    /**
+     * 只改 URL 的签名脚本（智慧云店那种"给 query 补 sign"的场景）：
+     * 空 Body 的 GET 也要跑到 burpToServer，结果不能是「跳过」，
+     * 且新 URL 要进明文查看器 —— 这三条正是"配了脚本却看不到任何流量"的根因。
+     */
+    private static void signOnlyScript() {
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("burpcryptcat-sign");
+            java.io.File js = tmp.resolve("sign.js").toFile();
+            java.nio.file.Files.writeString(js.toPath(), """
+                    function burpToServer(ctx) {
+                        ctx.url = ctx.url + "&reqId=abc&sign=xyz";
+                        return null;
+                    }
+                    """);
+            AppConfig cfg = AppConfig.defaults();
+            cfg.profiles.clear();
+            cfg.rules.clear();
+            cfg.fallbackProfileId = "";
+            Profile p = new Profile("gdshop", "智慧云店签名");
+            p.engine = Profile.Engine.SCRIPT_JS;
+            p.scriptPath = js.getAbsolutePath();
+            p.charset = "UTF-8";
+            cfg.profiles.add(p);
+            Rule rule = new Rule("gdshop", Rule.MatchType.CUSTOM,
+                    "host == \"gd.10086.cn\" && path startsWith \"/gdshop/\"");
+            cfg.rules.add(rule);
+            eq("签名脚本：用户那条自定义规则可保存", null, rule.validate(cfg));
+
+            String url = "https://gd.10086.cn/gdshop/backapp/user/getUserInfo?accesstoken=T&sign=old";
+            String signed = url + "&reqId=abc&sign=xyz";
+            eq("签名脚本：空 Body 的 GET 也命中（会跑 burpToServer）", true,
+                    TargetResolver.scriptHit(cfg, AppConfig.ToolGroup.PROXY, url, true));
+            eq("签名脚本：host 不对不命中", false,
+                    TargetResolver.scriptHit(cfg, AppConfig.ToolGroup.PROXY,
+                            "https://x.cn/gdshop/a", true));
+            eq("签名脚本：path 不对不命中", false,
+                    TargetResolver.scriptHit(cfg, AppConfig.ToolGroup.PROXY,
+                            "https://gd.10086.cn/other/a", true));
+
+            PlaintextLog log = new PlaintextLog();
+            CryptoService service = new CryptoService(cfg, log);
+            TransformResult r = service.process(AppConfig.ToolGroup.PROXY,
+                    CryptoService.Phase.REQUEST_ENCRYPT, "GET", url, new byte[0]);
+            eq("签名脚本：结果不是「跳过」", TransformResult.Kind.URL_CHANGED, r.kind);
+            eq("签名脚本：新 URL 带 sign", signed, r.url);
+            eq("签名脚本：Body 未变（不需要换 Body）", false, r.changed());
+            eq("签名脚本：明文查看器写入一条", 1, log.size());
+            eq("签名脚本：流水里是新 URL", signed, log.snapshot().get(0).url);
+            eq("签名脚本：流水方向", "请求加密", log.snapshot().get(0).direction);
+            eq("签名脚本：流水明文是新 URL（可直接核对 sign）", signed,
+                    log.snapshot().get(0).plaintext);
+
+            // Python 的 ctx.log 必须打到 Extender → Output，否则脚本里写的原因没人看得到
+            if (burp.script.PythonSupport.resolveInterpreter("") == null) {
+                ok("签名脚本：环境没有 python3/python，跳过 ctx.log 检查");
+                return;
+            }
+            java.io.File pyf = tmp.resolve("log.py").toFile();
+            java.nio.file.Files.writeString(pyf.toPath(), """
+                    def burp_to_server(ctx):
+                        ctx.log("hello from python " + ctx.method)
+                        ctx.url = ctx.url + "&sign=abc"
+                        return None
+                    """);
+            Profile p2 = new Profile("pylog", "Python 日志");
+            p2.engine = Profile.Engine.SCRIPT_PY;
+            p2.scriptPath = pyf.getAbsolutePath();
+            p2.charset = "UTF-8";
+            java.io.StringWriter captured = new java.io.StringWriter();
+            burp.support.Log.init(new java.io.PrintWriter(captured, true), false);
+            try {
+                var out = MessageTransform.apply(p2, burp.script.ScriptStage.BURP_TO_SERVER,
+                        "https://a.com/x?y=1", "GET", java.util.List.of(), new byte[0]);
+                eq("签名脚本：Python 空 Body 也能改 URL", "https://a.com/x?y=1&sign=abc", out.url);
+            } finally {
+                burp.support.Log.init(null, false);
+                burp.script.PythonRunner.shutdown();
+            }
+            eq("签名脚本：ctx.log 打到 Output", true,
+                    captured.toString().contains("[python] hello from python GET"));
+        } catch (Exception e) {
+            fail("签名脚本（只改 URL）", e);
+        } finally {
+            burp.script.PythonRunner.shutdown();
+        }
+    }
+
+    /** Urls.pathAndQuery：脚本返回的 URL → 报文 path?query */
+    private static void urlsHelper() {
+        eq("URL 工具：带 query", "/api/login?id=1&sign=x",
+                burp.http.Urls.pathAndQuery("https://a.com/api/login?id=1&sign=x"));
+        eq("URL 工具：带端口", "/x", burp.http.Urls.pathAndQuery("https://a.com:8443/x"));
+        eq("URL 工具：无 path", "/", burp.http.Urls.pathAndQuery("https://a.com"));
+        eq("URL 工具：只有 query", "/?x=1", burp.http.Urls.pathAndQuery("https://a.com?x=1"));
+        eq("URL 工具：去 fragment", "/p", burp.http.Urls.pathAndQuery("https://a.com/p#frag"));
+        eq("URL 工具：无 scheme 按路径", "/a/b?c=1", burp.http.Urls.pathAndQuery("/a/b?c=1"));
+        eq("URL 工具：空串", "", burp.http.Urls.pathAndQuery(""));
     }
 
     /** 规则单独文件 + 全局 Python 解释器（含旧配置迁移） */

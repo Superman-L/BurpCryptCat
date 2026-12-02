@@ -71,6 +71,18 @@ public final class TargetResolver {
         return null;
     }
 
+    /**
+     * 命中的方案是不是脚本/外部命令方式（脚本可能只改 URL，Body 原样不动）。
+     *
+     * <p>空 Body 的请求（GET）要不要继续往下跑，就看这个：内置算法对空 Body 无事可做，
+     * 但脚本可能只是往 query 里补 sign / reqId。</p>
+     */
+    public static boolean scriptHit(AppConfig cfg, AppConfig.ToolGroup tool, String url,
+                                    boolean isRequest) {
+        Hit hit = resolve(cfg, tool, url, isRequest);
+        return hit != null && hit.profile != null && hit.profile.isScript();
+    }
+
     /** 从 URL 里取 host（不含端口）。 */
     public static String hostOf(String url) {
         if (url == null) {

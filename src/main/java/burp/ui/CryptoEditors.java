@@ -128,11 +128,13 @@ public final class CryptoEditors {
         String decorate(TargetResolver.Hit hit, TransformResult result) {
             String status = switch (result.kind) {
                 case ENCRYPTED, DECRYPTED -> "已解密";
+                case URL_CHANGED -> "已改 URL";
                 case FAILED -> "处理失败";
                 default -> "未处理";
             };
             String color = switch (result.kind) {
                 case ENCRYPTED, DECRYPTED -> "#2E7D32";
+                case URL_CHANGED -> "#1565C0";
                 case FAILED -> "#C62828";
                 default -> "#757575";
             };

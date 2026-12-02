@@ -84,10 +84,11 @@ public final class CryptoProxyHandler implements ProxyRequestHandler, ProxyRespo
                 Log.debug("[proxy] 请求已解密（Burp 记为 auto-modified，Original 仍是原始密文）："
                         + request.url());
                 // 换成明文交给 Burp：Original request / Auto-modified 两个版本都在，
-                // 报文类型下拉才有得切；「BurpCryptCat明文」页签看的也是这一份
+                // 报文类型下拉才有得切；「BurpCryptCat明文」页签看的也是这一份。
+                // 脚本在①阶段改了 URL 也一并应用。
+                HttpRequest forwarded = CryptoHttpHandler.applyResult(request, result);
                 return ProxyRequestReceivedAction.continueWith(
-                        request.withBody(ByteArray.byteArray(result.body)),
-                        note(request.annotations(), "BurpCryptCat 已解密"));
+                        forwarded, note(request.annotations(), "BurpCryptCat 已解密"));
             }
         } catch (Exception e) {
             Log.error("Proxy 请求解密异常（已放行原始报文）", e);

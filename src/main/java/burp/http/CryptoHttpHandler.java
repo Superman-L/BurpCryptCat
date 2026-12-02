@@ -7,6 +7,7 @@ import burp.api.montoya.http.handler.HttpRequestToBeSent;
 import burp.api.montoya.http.handler.HttpResponseReceived;
 import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
+import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.config.AppConfig;
 import burp.support.Log;
 import burp.transform.CryptoService;
@@ -47,7 +48,9 @@ public final class CryptoHttpHandler implements HttpHandler {
                 return RequestToBeSentAction.continueWith(request);
             }
             byte[] body = bytes(request.body());
-            if (body.length == 0) {
+            // 没有 Body 的请求（GET 签名、POST 空体）也要能让脚本跑：
+            // burpToServer 可能只改 URL（往 query 里补 sign / reqId）。
+            if (body.length == 0 && !scriptRule(group, request.url())) {
                 return RequestToBeSentAction.continueWith(request);
             }
             if (group == AppConfig.ToolGroup.PROXY) {
@@ -55,9 +58,10 @@ public final class CryptoHttpHandler implements HttpHandler {
             }
             TransformResult result = service.process(group, CryptoService.Phase.REQUEST_ENCRYPT,
                     request.method(), request.url(), headerLines(request.headers()), body);
-            if (result.changed()) {
-                Log.debug("[http] " + group + " 请求已加密：" + request.url());
-                return RequestToBeSentAction.continueWith(request.withBody(ByteArray.byteArray(result.body)));
+            HttpRequest out = applyResult(request, result);
+            if (out != request) {
+                Log.debug("[http] " + group + " 请求已处理（加密/签名）：" + request.url());
+                return RequestToBeSentAction.continueWith(out);
             }
         } catch (Exception e) {
             Log.error("处理请求时异常（已放行原始报文）", e);
@@ -70,27 +74,36 @@ public final class CryptoHttpHandler implements HttpHandler {
      * 这里把"我们解出来的明文"（含用户在页签里改过的）换回密文再上线。
      */
     private RequestToBeSentAction proxyRequest(HttpRequestToBeSent request, byte[] body) {
-        if (!service.config().proxyReencryptRequest
-                || !service.config().masterEnabled
-                || !service.config().proxyEnabled) {
+        if (!service.config().masterEnabled || !service.config().proxyEnabled) {
             return RequestToBeSentAction.continueWith(request);
         }
         boolean ours = handoff.contains(true, request.url(), body)
                 || handoff.isMarkedMessage(true, request.messageId());
-        if (!ours) {
-            // 不是我们解出来的明文（客户端本来就发的明文）→ 一个字节都不动
-            return RequestToBeSentAction.continueWith(request);
-        }
-        if (handoff.isOriginal(true, request.messageId(), body)) {
-            // 还是收到时那份原件（用户把报文类型切回 Original 了）→ 绝不能再加密一次
+        boolean original = handoff.isOriginal(true, request.messageId(), body);
+        // 不是我们解出来的明文 → 默认不动；但脚本方式的规则仍要跑，
+        // 因为脚本可能只改 URL（例如给 query 补 sign），Body 原样不动。
+        if (!ours && !scriptRule(AppConfig.ToolGroup.PROXY, request.url())) {
             return RequestToBeSentAction.continueWith(request);
         }
         TransformResult result = service.process(AppConfig.ToolGroup.PROXY,
                 CryptoService.Phase.REQUEST_ENCRYPT, request.method(), request.url(),
                 headerLines(request.headers()), body);
-        if (result.changed()) {
-            Log.debug("[http] Proxy 请求已加密（HttpHandler，Burp 里仍是明文）：" + request.url());
-            return RequestToBeSentAction.continueWith(request.withBody(ByteArray.byteArray(result.body)));
+        HttpRequest out = request;
+        // 「请求回写加密」只关 Body：只改 URL 的签名脚本不受这个开关影响
+        if (service.config().proxyReencryptRequest && ours && !original && result.changed()) {
+            // 只有"我们解出来的明文"、且不是原件时才换 Body（防止把明文请求二次加密）
+            out = out.withBody(ByteArray.byteArray(result.body));
+        }
+        if (result.urlChanged()) {
+            String pathAndQuery = Urls.pathAndQuery(result.url);
+            if (!pathAndQuery.isEmpty()) {
+                out = out.withPath(pathAndQuery);
+            }
+        }
+        if (out != request) {
+            Log.debug("[http] Proxy 请求已处理（HttpHandler）："
+                    + (result.urlChanged() ? result.url : request.url()));
+            return RequestToBeSentAction.continueWith(out);
         }
         return RequestToBeSentAction.continueWith(request);
     }
@@ -123,6 +136,41 @@ public final class CryptoHttpHandler implements HttpHandler {
             Log.error("处理响应时异常（已放行原始报文）", e);
         }
         return ResponseReceivedAction.continueWith(response);
+    }
+
+    /**
+     * 把一次处理结果应用到报文上：Body 有变化换 Body，URL 有变化换成新的 path?query
+     * （脚本里 {@code ctx.url = ...} 或 {@code return {"url": ...}} 会走到这里）。
+     */
+    public static HttpRequest applyResult(HttpRequest request, TransformResult result) {
+        if (request == null || result == null) {
+            return request;
+        }
+        HttpRequest out = request;
+        if (result.changed()) {
+            out = out.withBody(ByteArray.byteArray(result.body));
+        }
+        if (result.urlChanged()) {
+            String pathAndQuery = Urls.pathAndQuery(result.url);
+            if (!pathAndQuery.isEmpty()) {
+                out = out.withPath(pathAndQuery);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 命中的方案是不是脚本/外部命令方式（脚本可能只改 URL，Body 原样不动）。
+     *
+     * <p>这个判断决定了空 Body 请求（GET）要不要继续往下跑：内置算法对空 Body
+     * 无事可做，但脚本可能只是往 query 里补 sign。</p>
+     */
+    private boolean scriptRule(AppConfig.ToolGroup group, String url) {
+        try {
+            return burp.transform.TargetResolver.scriptHit(service.config(), group, url, true);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static byte[] bytes(ByteArray array) {

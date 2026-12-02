@@ -783,13 +783,31 @@ public final class PythonSupport {
                         _reply({"ok": True, "body": None, "skipped": "脚本没有实现 %s()" % hook})
                         continue
                     ctx = Ctx(req)
+                    orig_body = ctx.body
+                    orig_url = ctx.url
                     try:
                         res = fn(ctx)
-                        out = res.get("body") if isinstance(res, dict) else res
+                        if isinstance(res, dict):
+                            out = res.get("body")
+                            ret_url = res.get("url")
+                        else:
+                            out = res
+                            ret_url = None
+                        # 脚本里直接改 ctx.body 也算（没 return 时）
+                        if out is None and ctx.body != orig_body:
+                            out = ctx.body
+                        # 脚本里直接改 ctx.url 也算（改 URL 签名最顺手）
+                        if not isinstance(ret_url, str) or not ret_url.strip():
+                            ret_url = ctx.url if ctx.url != orig_url else None
+                        else:
+                            ret_url = ret_url.strip()
+                            if ret_url == orig_url:
+                                ret_url = None
                     except Exception:
                         _reply({"ok": False, "error": traceback.format_exc(limit=5), "log": ctx._log})
                         continue
-                    _reply({"ok": True, "body": _encode(out, ctx.charset), "log": ctx._log})
+                    _reply({"ok": True, "body": _encode(out, ctx.charset), "url": ret_url,
+                            "log": ctx._log})
 
 
             if __name__ == "__main__":
@@ -813,6 +831,7 @@ public final class PythonSupport {
             #   ctx.body        当前 Body 文本（按方案字符集解码）
             #   ctx.raw_body    原始 Body 字节
             #   ctx.charset / ctx.url / ctx.method / ctx.is_request
+            #   ctx.url 直接赋值（ctx.url = ...）可以在请求方向改写 URL（插件发出前应用）
             #   ctx.headers     全部 Header（"Name: value" 列表）
             #   ctx.header("x-iv")               取 Header（大小写不敏感）
             #   ctx.stage / ctx.stage_code       当前阶段（1~4）
@@ -830,6 +849,7 @@ public final class PythonSupport {
             #   也可以 import crypto 后使用；key/iv 支持 Base64 或 UTF-8 原文
             #
             # 返回：字符串 = 新 Body；None = 不改动；也可以 return {"body": "..."}
+            #      return {"url": "..."} 或直接 ctx.url = "..." → 改 URL（请求方向）
             import base64
             import os
 
@@ -871,6 +891,7 @@ public final class PythonSupport {
 
 
             def burp_to_server(ctx):
+                # 需要给 URL 补签名时：ctx.url = ctx.url + "&sign=..."（插件发出前应用）
                 return _encrypt(ctx.body)
 
 

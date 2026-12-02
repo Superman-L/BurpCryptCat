@@ -135,14 +135,32 @@ public final class PythonRunner {
     }
 
     private static ScriptOutcome parse(String json, ScriptCall call) {
+        // 脚本里 ctx.log(...) 的内容：Python 子进程不能直接写 Burp 的 Output，
+        // 由驱动随应答带回，这里补打到 Extender → Output，排错时才有东西看。
+        for (String line : Json.strArray(json, "log")) {
+            if (line != null && !line.isBlank()) {
+                Log.info("[python] " + line);
+            }
+        }
         if (!Json.bool(json, "ok", false)) {
             String err = Json.str(json, "error");
             return ScriptOutcome.failed("Python 脚本报错：" + (err == null ? "未知错误" : shorten(err)));
         }
         String bodyB64 = Json.str(json, "body");
+        String url = Json.str(json, "url");
+        if (url != null) {
+            url = url.trim();
+            if (url.isEmpty() || url.equals(call.url)) {
+                url = null;
+            }
+        }
         if (bodyB64 == null) {
+            if (url != null) {
+                // 脚本只改了 URL（例如给 query 补 sign），Body 保持原样
+                return ScriptOutcome.changed(null, url, snake(call.stage.hook()) + "() 已改 URL");
+            }
             String skipped = Json.str(json, "skipped");
-            return ScriptOutcome.unchanged(skipped == null ? "脚本未改动 Body" : skipped);
+            return ScriptOutcome.unchanged(skipped == null ? "脚本未改动 Body / URL" : skipped);
         }
         byte[] out;
         try {
@@ -154,12 +172,14 @@ public final class PythonRunner {
             return ScriptOutcome.failed("Python 返回内容过大（>32MB），已忽略");
         }
         if (out.length == 0) {
-            return ScriptOutcome.unchanged("脚本返回空 Body，保持原样");
+            out = null;
+        } else if (java.util.Arrays.equals(out, call.body)) {
+            out = null;
         }
-        if (java.util.Arrays.equals(out, call.body)) {
-            return ScriptOutcome.unchanged("脚本输出与原 Body 相同");
+        if (out == null && url == null) {
+            return ScriptOutcome.unchanged(bodyB64.isEmpty() ? "脚本返回空 Body，保持原样" : "脚本输出与原内容相同");
         }
-        return ScriptOutcome.changed(out, snake(call.stage.hook()) + "() 已处理");
+        return ScriptOutcome.changed(out, url, snake(call.stage.hook()) + "() 已处理");
     }
 
     private static String request(ScriptCall call) {

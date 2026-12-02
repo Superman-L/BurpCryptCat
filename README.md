@@ -5,7 +5,7 @@
 <p>
   <img alt="Burp" src="https://img.shields.io/badge/Burp-2023.12%2B-ff6633">
   <img alt="JDK" src="https://img.shields.io/badge/JDK-17%2B-blue">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-252%20passed-brightgreen">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-268%20passed-brightgreen">
   <img alt="Deps" src="https://img.shields.io/badge/deps-Rhino%20only-lightgrey">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-green">
 </p>
@@ -53,7 +53,11 @@
 
 - **测试台**：粘一段真实密文点「→ 解密」，马上验证 Key/IV/算法对不对；
 
-- **自检**、**导出配置 / 导入配置**、**生成脚本模板**一键可达。
+- **自检**、**导出配置 / 导入配置**、**生成脚本模板**一键可达；
+- 脚本除了改 Body，还能**改 URL**：脚本里 `ctx.url = ...`（或 `return {"url": "..."}`），
+  插件会在真正发出前把新的 path?query 应用到报文上（用来给 query 补 sign / nonce）。
+  **没有 Body 的请求（GET / 空体 POST）也会调用 `burp_to_server`**，因为签名场景通常只改 URL；
+  改完会把新 URL 记进明文查看器（结果列显示「已改 URL」），方便核对补上去的 sign。
 
   
 

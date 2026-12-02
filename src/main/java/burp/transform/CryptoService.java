@@ -107,8 +107,10 @@ public final class CryptoService {
             if (result.kind == TransformResult.Kind.SKIPPED && cfg.debug) {
                 detail = "[" + profile.name + "/" + hit.source() + "] " + detail;
             }
+            // 脚本改了 URL（补 sign 之类）时，流水里记新 URL，别人才看得到签出来的东西
+            String logUrl = result.urlChanged() ? result.url : url;
             log.add(new PlaintextLog.Entry(group.label(), phase.label(), method,
-                    TargetResolver.hostOf(url), url,
+                    TargetResolver.hostOf(logUrl), logUrl,
                     TransformResult.of(result.kind, result.plaintext, detail)));
         }
         return result;

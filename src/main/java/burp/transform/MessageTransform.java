@@ -54,10 +54,23 @@ public final class MessageTransform {
         if (!out.changed()) {
             return TransformResult.skipped(out.detail);
         }
-        if (stage.builtinEncrypt()) {
+        // 只有请求方向的脚本才可能改 URL（响应没有 URL 可改）
+        String newUrl = stage.isRequest() && out.urlChanged() ? out.url : null;
+        if (out.bodyChanged() && stage.builtinEncrypt()) {
             // 发往目标方向：脚本产出的是密文
-            return TransformResult.encrypted(out.body, Codec.preview(new String(body, cs), 200));
+            return TransformResult.encrypted(out.body, Codec.preview(new String(body, cs), 200)).withUrl(newUrl);
         }
-        return TransformResult.decrypted(out.body, Codec.preview(new String(out.body, cs), 200));
+        if (out.bodyChanged()) {
+            return TransformResult.decrypted(out.body, Codec.preview(new String(out.body, cs), 200)).withUrl(newUrl);
+        }
+        // 只改了 URL（Body 原样）：单独记一种结果，否则会被当成"跳过"
+        // 而不进明文查看器，用户看到的就是"配了脚本却没有任何流量"。
+        // plaintext 放新 URL，明细里就能直接看到补上的 sign。
+        if (newUrl != null) {
+            return TransformResult.of(TransformResult.Kind.URL_CHANGED, newUrl, "Body 未变")
+                    .withUrl(newUrl);
+        }
+        // 响应阶段的 URL 改动按约定忽略：Body 也没变就是没改动
+        return TransformResult.skipped(out.detail == null ? "脚本未改动 Body / URL" : out.detail);
     }
 }
